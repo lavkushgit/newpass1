@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF Data Extractor (Editable Output)</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js";
+  </script>
+
+  <style>
+    @media print {
+      body * { visibility: hidden; }
+      #printArea, #printArea * { visibility: visible; }
+
+      #printArea {
+        position: absolute;
+        top: 0; left: 0;
+        width: 100%;
+        background: white;
+        color: black;
+      }
+
+      textarea { display: none; }
+
+      #printOnly {
+        display: block;
+        white-space: pre-wrap;
+        font-size: 14px;
+      }
+    }
+  </style>
+</head>
+
+<body class="bg-white min-h-screen p-6">
+
+<div class="max-w-4xl mx-auto space-y-6">
+
+  <div class="bg-black p-6 rounded-lg">
+    <label class="text-white block mb-2">
+      PDF अपलोड करें (पासबुक / अकाउंट ओपनिंग फॉर्म)
+    </label>
+    <input type="file" id="pdfFile" accept="application/pdf"
+      class="text-white mb-4" />
+    <button onclick="processPDF()"
+      class="bg-blue-600 px-6 py-2 rounded text-white font-bold">
+      Upload
+    </button>
+  </div>
+
+  <div id="printArea" class="bg-white p-4 rounded-xl shadow-inner">
+    <textarea id="finalOutput"
+      class="w-full h-[520px] uppercase outline-none resize-none"></textarea>
+
+    <pre id="printOnly" class="uppercase hidden"></pre>
+  </div>
+
+  <button onclick="printOutput()"
+    class="bg-green-600 px-6 py-3 rounded text-white font-bold">
+    PRINT
+  </button>
+
+</div>
+
+<script>
+/* ---------------- CONSTANTS ---------------- */
+const N_A = "N/A";
+const INDENTATION = "";
+const BRANCH_INFO = {
+  BO: "BISHUNPUR CHATTI",
+  ADDRESS_LINE: "BISHUNPUR CHATTI DEO , AURANGABAD - 824202 (PHONE: )",
+  MICR_CODE: "0",
+  IFSC_CODE: "PUNB0MBGB06"
+};
+
+/* ---------------- PDF TEXT EXTRACT ---------------- */
+async function extractTextFromPDF(file) {
+  const pdf = await pdfjsLib.getDocument(URL.createObjectURL(file)).promise;
+  let text = "";
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+    text += content.items.map(t => t.str).join(" ") + " ";
+  }
+  return text;
+}
+
+/* ---------------- HELPERS ---------------- */
+function maskAadhaar(text) {
+  return text.replace(/\b\d{12}\b/g, m => "XXXXXXXX" + m.slice(-4));
+}
+
+function determineSalutation(text) {
+  if (/(W\/O|D\/O)/i.test(text)) return "MRS";
+  if (/(S\/O)/i.test(text)) return "MR";
+  return "SHRI";
+}
+
+/* 🔹 SAFE NAME EXTRACTOR (FIX) */
+function extractName(text) {
+  let m1 = text.match(
+    /Customer\s*Name\s*[:\-]?\s*([A-Z ]+?)(?:\s+SEX|\s+S\/O|\s+W\/O|\s+D\/O)/i
+  );
+  if (m1) return m1[1].trim();
+
+  let m2 = text.match(
+    /CKYC\s*[:\-]?\s*([A-Z ]+?)(?:\s+S\/O|\s+W\/O|\s+D\/O)/i
+  );
+  if (m2) return m2[1].trim();
+
+  return N_A;
+}
+
+/* ---------------- PARSING LOGIC ---------------- */
+function parseData(text) {
+  const d = {};
+  const salutation = determineSalutation(text);
+
+  d.customerNo =
+    (text.match(/Customer\s*(?:No|ID)\s*[:\-]?\s*([A-Z0-9]+)/i) || [])[1] || N_A;
+
+  d.accountNo =
+    (text.match(/Account\s*No\.?\s*[:\-]?\s*([0-9]+)/i) || [])[1] || N_A;
+
+  d.micrCode =
+    (text.match(/MICR\s*Code\s*[:\-]?\s*([0-9A-Z]+)/i) || [])[1] || BRANCH_INFO.MICR_CODE;
+
+  d.ifscCode =
+    (text.match(/IFSC\s*Code\s*[:\-]?\s*([0-9A-Z]+)/i) || [])[1] || BRANCH_INFO.IFSC_CODE;
+
+  d.issueDate =
+    (text.match(/Date\s*of\s*Issue\s*[:\-]?\s*([0-9\-\/]+)/i) || [])[1] || N_A;
+
+  d.nomination =
+    (text.match(/Nomination\s*Registered\s*at\s*Sl\.No\s*[:\-]?\s*([0-9]+)/i) || [])[1] || N_A;
+
+  /* ✅ FIXED NAME */
+  let rawName = extractName(text);
+  rawName = rawName.replace(/^(MR|MRS|SHRI)\s+/i, "").trim();
+  d.name = `${salutation} ${rawName}`;
+
+  d.relationName =
+    (text.match(/(S\/O|D\/O|W\/O)\s*[:\-]?\s*([A-Z\s]+)/i) || [])[2] || N_A;
+
+  d.addr1 = "";
+  d.pin = "";
+
+  return d;
+}
+
+/* ---------------- OUTPUT TEMPLATE ---------------- */
+function buildOutput(d) {
+  const E = "   ";
+  return `
+${INDENTATION}${E}BIHAR GRAMIN BANK
+${INDENTATION}${E}BO : ${BRANCH_INFO.BO}
+${INDENTATION}${E}${BRANCH_INFO.ADDRESS_LINE}
+
+${INDENTATION}${E}${E}MICR CODE: ${d.micrCode}
+${INDENTATION}${E}${E}IFSC CODE: ${d.ifscCode}
+${INDENTATION}*****
+
+${INDENTATION}${E}${E}MODE OF OPERATION : SELF
+${INDENTATION}${E}${E}CUSTOMER NO. : ${d.customerNo}
+${INDENTATION}${E}${E}ACCOUNT NO. : ${d.accountNo}    INR
+${INDENTATION}${E}${E}CKYC :
+${INDENTATION}${E}${E}${d.name}
+${INDENTATION}${E}${E}S/O,D/O,W/O : ${d.relationName}
+${INDENTATION}${E}${E}${d.addr1}
+${INDENTATION}${E}${E}BIHAR        INDIA
+${INDENTATION}${E}${E}PIN : ${d.pin}
+${INDENTATION}${E}${E}NOMINATION REGISTERED AT SL.NO. : ${d.nomination}
+${INDENTATION}${E}${E}DATE OF ISSUE : ${d.issueDate}
+${INDENTATION}${E}**COMPUTER GENERATED ENTRIES SHOWN IN THE STATEMENT 
+${INDENTATION}${E}OF ACCOUNT DO NOT REQUIRE ANY AUTHENTICATION/INITIAL
+${INDENTATION}${E}FROM BANK OFFICIAL. PLEASE DO NOT ACCEPT ANY MANUAL.
+${INDENTATION}${E}***- OUR ATM/DEBIT CARDS CAN ALSO BE USED AT ATMS 
+${INDENTATION}${E}OF MITR, SBI & NFS WITH NOMINAL CHARGES -***
+`;
+}
+
+/* ---------------- MAIN FLOW ---------------- */
+async function processPDF() {
+  const file = document.getElementById("pdfFile").files[0];
+  if (!file) return alert("Please upload a PDF");
+
+  let text = await extractTextFromPDF(file);
+  text = maskAadhaar(text);
+
+  const data = parseData(text);
+  document.getElementById("finalOutput").value = buildOutput(data);
+}
+
+function printOutput() {
+  const txt = document.getElementById("finalOutput").value.trim();
+  if (!txt) return alert("Nothing to print");
+
+  document.getElementById("printOnly").textContent = txt;
+  window.print();
+}
+</script>
+
+</body>
+</html>
